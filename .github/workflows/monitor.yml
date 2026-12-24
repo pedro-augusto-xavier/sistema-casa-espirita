@@ -1,10 +1,13 @@
 name: Monitor
 
-# Confere a cada 10 min se a API (banco e chaves inclusos, via /health) e o
-# site estão no ar. Se falhar, o GitHub manda e-mail pra quem é dono do
-# repositório ("Run failed: Monitor"). De quebra, as batidas mantêm a API do
-# plano Free acordada (ela dorme depois de 15 min sem uso).
-# O cron do GitHub pode atrasar alguns minutos -- é aviso, não tempo real.
+# Confere se a API (banco e chaves inclusos, via /health) e o site estão no
+# ar. Se falhar, o GitHub manda e-mail pra quem é dono do repositório
+# ("Run failed: Monitor").
+# O cron pede a cada 10 min, mas o GitHub atrasa e pula execuções agendadas:
+# na prática roda de poucas em poucas horas. Por isso a API costuma estar
+# dormindo quando ele chega (o plano Free dorme depois de 15 min sem uso).
+# Dormindo, o Render às vezes responde 429 pra batida que vem de servidor
+# (como o do GitHub) em vez de acordar a API. 429 vira aviso, não falha.
 
 on:
   schedule:
@@ -16,11 +19,28 @@ permissions: {}
 jobs:
   no-ar:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: API (/health)
         # o primeiro acesso depois de dormir leva ~45 s
-        run: curl -fsS --retry 2 --retry-all-errors -m 90 https://sistema-casa-espirita.onrender.com/health
+        run: |
+          url=https://sistema-casa-espirita.onrender.com/health
+          for tentativa in 1 2 3 4 5; do
+            codigo=$(curl -sS -o resposta.txt -w '%{http_code}' -m 60 "$url" || true)
+            if [ "$codigo" = 200 ]; then
+              cat resposta.txt
+              exit 0
+            fi
+            echo "tentativa $tentativa: HTTP $codigo"
+            if [ "$tentativa" -lt 5 ]; then sleep 20; fi
+          done
+          if [ "$codigo" = 429 ]; then
+            echo "::warning::A API está dormindo e o Render não deixou o GitHub acordar ela (HTTP 429). Não é queda: abra o site pra conferir."
+            exit 0
+          fi
+          echo "::error::A API respondeu HTTP $codigo"
+          exit 1
 
       - name: Site
+        if: ${{ !cancelled() }}
         run: curl -fsS -o /dev/null --retry 2 --retry-all-errors -m 30 https://sistema-casa-espirita.vercel.app
